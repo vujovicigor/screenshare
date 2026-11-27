@@ -1,15 +1,18 @@
 {
   "name": "screen",
   "version": "1.0.0",
-  "description": "",
+  "description": "WebRTC screen sharing with a link",
   "main": "screen.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node screen.js",
+    "build": "cd static && npx webpack --mode production"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "express": "^4.16.3",
-    "socket.io": "^2.0.4"
+    "socket.io": "^4.8.4"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

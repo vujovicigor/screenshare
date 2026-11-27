@@ -1,31 +1,121 @@
-var express = require('express');
-var app = express();
-var server = require('http').Server(app);
-var io = require('socket.io')(server);
+'use strict';
+// Screenshare signalling server.
+// A host shares a screen under a random share id; viewers open /?id=<shareId>.
+// The video goes peer-to-peer (WebRTC); this server only relays signalling messages
+// and hands out ICE servers (Cloudflare TURN credentials, see turn.js for the usage guard).
+// TLS is terminated by a reverse proxy (Caddy).
 
-server.listen(8764);
-console.log('listening at 8764')
-app.use(express.static('static'))
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { Server } = require('socket.io');
 
-//var sifarnik = {}; // key:[val]
-//var sken = [] // array of strings, ne -- od arraya
-io.on('connection', function (socket) {
-//  socket.emit('sifarnik', sifarnik );
-/*
-  socket.on('sifarnik', function (data, cb) {
-    console.log('stigao sifarnik');
-    sifarnik = data;
-    if (cb) cb()
-    io.emit('sifarnik', sifarnik );
-  });
-*/
-  socket.on('signal', function (d) {// data,to
-    console.log('signal reemiting', d, 'sender:', socket.id);
-    io.in(d.to).emit('signal', { data:d.data, from:socket.id })
-  });
+const PORT = parseInt(process.env.PORT || '3300', 10);
+const HOST = process.env.HOST || '127.0.0.1';
+const turn = require('./turn');
 
-  socket.on('initP2PWith', function (broadcasterSockId) {
-    console.log('initP2PWith, broadcasterSockId:', broadcasterSockId, 'sender:',socket.id);
-    io.in(broadcasterSockId).emit('initP2PWith', socket.id)
-  });
-})
+const STATIC_DIR = path.join(__dirname, 'static');
+const files = {
+    '/': ['index.html', 'text/html; charset=utf-8', 'no-cache'],
+    '/index.html': ['index.html', 'text/html; charset=utf-8', 'no-cache'],
+    '/js/bundle.js': ['js/bundle.js', 'application/javascript; charset=utf-8', 'no-cache'],
+    '/favicon.ico': ['favicon.ico', 'image/x-icon', 'public, max-age=86400'],
+    '/favicon-16x16.png': ['favicon-16x16.png', 'image/png', 'public, max-age=86400'],
+    '/favicon-32x32.png': ['favicon-32x32.png', 'image/png', 'public, max-age=86400'],
+    '/googlede2e04e48fb7a779.html': ['googlede2e04e48fb7a779.html', 'text/html; charset=utf-8', 'no-cache'],
+};
+
+function handler(req, res) {
+    const url = req.url.split('?')[0];
+    if (url === '/ice' && req.method === 'GET') {
+        return turn.getIceServers().then((iceServers) => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ iceServers }));
+        });
+    }
+    if (url === '/turn-status' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify(turn.status()));
+    }
+    const entry = files[url];
+    if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) {
+        res.writeHead(404);
+        return res.end();
+    }
+    fs.readFile(path.join(STATIC_DIR, entry[0]), (err, data) => {
+        if (err) {
+            res.writeHead(500);
+            return res.end('Error loading ' + entry[0]);
+        }
+        res.writeHead(200, { 'Content-Type': entry[1], 'Cache-Control': entry[2] });
+        res.end(req.method === 'HEAD' ? undefined : data);
+    });
+}
+
+const server = http.createServer(handler);
+const io = new Server(server, { maxHttpBufferSize: 1e5 });
+
+const hosts = new Map(); // shareId -> host socket id
+const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{6,40}$/.test(id);
+const viewerRoom = (id) => 'v:' + id;
+
+io.on('connection', (socket) => {
+    let role = null;
+    let shareId = null;
+
+    // host starts (or resumes after a reconnect) a share
+    socket.on('host', (id, cb) => {
+        if (!validId(id) || typeof cb !== 'function') return;
+        const current = hosts.get(id);
+        if (current && current !== socket.id && io.sockets.sockets.has(current)) return cb({ error: 'taken' });
+        role = 'host';
+        shareId = id;
+        hosts.set(id, socket.id);
+        const viewers = Array.from(io.sockets.adapter.rooms.get(viewerRoom(id)) || []);
+        console.log('host', id, socket.id, 'viewers waiting:', viewers.length);
+        cb({ ok: true, viewers });
+    });
+
+    socket.on('unhost', () => {
+        if (role !== 'host' || hosts.get(shareId) !== socket.id) return;
+        hosts.delete(shareId);
+        io.to(viewerRoom(shareId)).emit('ended');
+        role = shareId = null;
+    });
+
+    socket.on('watch', (id, cb) => {
+        if (!validId(id) || typeof cb !== 'function') return;
+        role = 'viewer';
+        shareId = id;
+        socket.join(viewerRoom(id));
+        const host = hosts.get(id);
+        if (host) io.to(host).emit('viewer', socket.id);
+        cb({ live: !!host });
+    });
+
+    // relay WebRTC signalling only between a share's host and its viewers
+    socket.on('signal', (msg) => {
+        if (!msg || typeof msg.to !== 'string' || !shareId) return;
+        let allowed = false;
+        if (role === 'host') {
+            const target = io.sockets.sockets.get(msg.to);
+            allowed = !!target && target.rooms.has(viewerRoom(shareId));
+        } else if (role === 'viewer') {
+            allowed = hosts.get(shareId) === msg.to;
+        }
+        if (allowed) io.to(msg.to).emit('signal', { from: socket.id, data: msg.data });
+    });
+
+    socket.on('disconnect', () => {
+        if (role === 'host' && hosts.get(shareId) === socket.id) {
+            hosts.delete(shareId);
+            io.to(viewerRoom(shareId)).emit('host-offline');
+        } else if (role === 'viewer') {
+            const host = hosts.get(shareId);
+            if (host) io.to(host).emit('viewer-left', socket.id);
+        }
+    });
+});
+
+turn.start();
+server.listen(PORT, HOST, () => console.log(`screenshare listening on ${HOST}:${PORT}`));
