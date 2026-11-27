@@ -1,6 +1,6 @@
 # Screenshare
 
-Share your screen with a link. No extensions, no sign-up. Live at **https://screen.vujson.com**.
+Share your screen with a link. No extensions, no sign-up. Live at **https://thescreenshare.com** (screen.vujson.com redirects there).
 
 The host clicks **Start sharing**, picks a screen, window or tab, and sends the link (or QR code). Viewers open it on any device, phones included. Video goes peer-to-peer over WebRTC; the server only relays signalling messages and never sees the stream.
 
@@ -40,7 +40,7 @@ PORT=3300 node screen.js         # http://127.0.0.1:3300
 
 - Code in `/opt/screenshare` (root-owned): `screen.js`, `turn.js`, `node_modules`, `static/{index.html,js/bundle.js,favicons}`
 - systemd unit `screenshare.service`, user `screenshare`, listens on `127.0.0.1:3300`
-- Caddy terminates TLS for `screen.vujson.com` and proxies to it (websockets included)
+- Caddy terminates TLS for `thescreenshare.com` and proxies to it (websockets included); `www.thescreenshare.com` and `screen.vujson.com` redirect (308) to it
 - Settings in `/etc/screenshare/env`
 
 ```sh
