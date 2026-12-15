@@ -12,6 +12,7 @@ The host clicks **Start sharing**, picks a screen, window or tab, and sends the 
 - Viewers: full-window player, fullscreen, unmute; "Waiting for the host…" before the share starts and "ended" afterwards
 - Host reconnects keep the same link
 - Optional Cloudflare TURN relay with a monthly usage guard (see below)
+- Viewer **Report** button + operator takedown API (see Moderation)
 - Light and dark theme
 
 Sharing needs a desktop browser with `getDisplayMedia` (Chrome, Edge, Firefox, Safari). Watching works everywhere.
@@ -60,6 +61,30 @@ stats active-shares=2 active-viewers=3 total-shares=120 total-viewers=310 share-
 ```
 
 `reason=host-gone` means the host's connection dropped and didn't come back within 2 minutes (the grace period isn't counted in `dur`). `server-stop` is logged for shares still running when the service stops. `site` is the host of the page's `Origin`/`Referer` header (no IP, no path, `-` when the browser sent neither). A `stats` summary (active sessions plus totals since the process started) is logged hourly and at shutdown.
+
+## Moderation
+
+Video is peer-to-peer and the server never sees it, so moderation works from reports and metadata, not recordings.
+
+- **Report** — viewers get a Report button. It sends the share id and an optional note (no video, nothing about the stream) to the server, which logs `REPORT <id> live=.. site=.. reason=..` and keeps the most recent reports in memory. One report per viewer per 30 s.
+- **Takedown API** — enabled only when `SCREENSHARE_ADMIN_TOKEN` is set in `/etc/screenshare/env`. All calls need `Authorization: Bearer <token>`; served on `127.0.0.1:3300`, so reach it over an SSH tunnel.
+
+```sh
+TOKEN=...   # the value of SCREENSHARE_ADMIN_TOKEN
+
+# what's live right now (id, source site, viewers, how long)
+curl -H "Authorization: Bearer $TOKEN" localhost:3300/admin/shares
+# recent reports
+curl -H "Authorization: Bearer $TOKEN" localhost:3300/admin/reports
+# end a share and block its id from being hosted again (block defaults to true)
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"id":"<shareId>","block":true}' localhost:3300/admin/kill
+# lift a block
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"id":"<shareId>"}' localhost:3300/admin/unblock
+```
+
+Killing a share tells its viewers it ended, disconnects the host, and (with `block`) refuses the id if the host tries to resume. The blocklist is in memory and clears on restart.
 
 ## TURN and the usage guard
 

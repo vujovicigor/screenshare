@@ -85,6 +85,7 @@
             {{#if hasAudio && muted}}<button class="btn btn-ghost btn-sm" on-click="@this.unmute()">🔊 Unmute</button>{{/if}}
             <button class="btn btn-ghost btn-sm" on-click="@this.fullscreen()">⛶ Fullscreen</button>
         {{/if}}
+        <button class="btn btn-ghost btn-sm" on-click="@this.report()" title="Report this screen share">⚑ Report</button>
     </header>
     <div class="stage">
         <video class="remote" playsinline autoplay muted style="{{viewState === 'playing' ? '' : 'display:none'}}" on-dblclick="@this.fullscreen()"></video>

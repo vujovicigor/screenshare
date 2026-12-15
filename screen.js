@@ -10,9 +10,64 @@ const path = require('path');
 const http = require('http');
 const { Server } = require('socket.io');
 
+const crypto = require('crypto');
+
 const PORT = parseInt(process.env.PORT || '3300', 10);
 const HOST = process.env.HOST || '127.0.0.1';
 const turn = require('./turn');
+
+// Moderation. A viewer can flag a share (id + time + short reason only — never any video,
+// in line with the site's promise that nothing is recorded). The operator reviews reports and,
+// with the admin token set, can kill an active share and block its id from being re-hosted.
+const ADMIN_TOKEN = process.env.SCREENSHARE_ADMIN_TOKEN || '';
+const blocked = new Set();            // share ids that may no longer be hosted
+const reports = [];                   // recent reports, newest last (in memory + journal)
+const MAX_REPORTS = 300;
+
+function addReport(id, reason, site) {
+    const r = { at: new Date().toISOString(), id, reason: String(reason || '').slice(0, 300), site };
+    reports.push(r);
+    if (reports.length > MAX_REPORTS) reports.shift();
+    const live = hosts.has(id);
+    console.log(`REPORT ${id} live=${live ? 'yes' : 'no'} site=${site} reason=${JSON.stringify(r.reason)}`);
+}
+
+function killShare(id, block) {
+    if (block) blocked.add(id);
+    const hostSockId = hosts.get(id);
+    hosts.delete(id);
+    io.to(viewerRoom(id)).emit('ended');
+    shareEnded(id, 'killed');
+    if (hostSockId) {
+        const hs = io.sockets.sockets.get(hostSockId);
+        if (hs) hs.disconnect(true);
+    }
+    console.log(`KILL ${id} block=${block ? 'yes' : 'no'} host-was-online=${hostSockId ? 'yes' : 'no'}`);
+    return { ok: true, id, blocked: !!block, hostWasOnline: !!hostSockId };
+}
+
+function adminOk(req) {
+    if (!ADMIN_TOKEN) return false;
+    const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    if (!m) return false;
+    const a = Buffer.from(m[1]);
+    const b = Buffer.from(ADMIN_TOKEN);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function readJson(req, cb) {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
+    req.on('end', () => { try { cb(JSON.parse(body || '{}')); } catch (e) { cb(null); } });
+    req.on('error', () => cb(null));
+}
+
+function activeShares() {
+    return Array.from(shares.entries()).map(([id, s]) => ({
+        id, site: s.site, viewers: s.viewers.size, peak: s.peak,
+        liveSecs: secs(Date.now() - s.start), hostOnline: hosts.has(id), reconnects: s.reconnects,
+    }));
+}
 
 const STATIC_DIR = path.join(__dirname, 'static');
 const files = {
@@ -36,6 +91,29 @@ function handler(req, res) {
     if (url === '/turn-status' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify(turn.status()));
+    }
+    // moderation API — requires the admin bearer token (SCREENSHARE_ADMIN_TOKEN)
+    if (url.startsWith('/admin/')) {
+        const sendJson = (code, obj) => {
+            res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(obj));
+        };
+        if (!adminOk(req)) return sendJson(401, { error: 'unauthorized' });
+        if (url === '/admin/shares' && req.method === 'GET') return sendJson(200, { shares: activeShares(), blocked: Array.from(blocked) });
+        if (url === '/admin/reports' && req.method === 'GET') return sendJson(200, { reports });
+        if (url === '/admin/kill' && req.method === 'POST') {
+            return readJson(req, (b) => {
+                if (!b || !validId(b.id)) return sendJson(400, { error: 'bad id' });
+                sendJson(200, killShare(b.id, b.block !== false));
+            });
+        }
+        if (url === '/admin/unblock' && req.method === 'POST') {
+            return readJson(req, (b) => {
+                if (!b || !validId(b.id)) return sendJson(400, { error: 'bad id' });
+                sendJson(200, { ok: true, id: b.id, removed: blocked.delete(b.id) });
+            });
+        }
+        return sendJson(404, { error: 'not found' });
     }
     const entry = files[url];
     if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) {
@@ -123,6 +201,7 @@ io.on('connection', (socket) => {
     // host starts (or resumes after a reconnect) a share
     socket.on('host', (id, cb) => {
         if (!validId(id) || typeof cb !== 'function') return;
+        if (blocked.has(id)) return cb({ error: 'blocked' });
         const current = hosts.get(id);
         if (current && current !== socket.id && io.sockets.sockets.has(current)) return cb({ error: 'taken' });
         role = 'host';
@@ -158,6 +237,16 @@ io.on('connection', (socket) => {
             viewerJoined(id, socket.id);
         }
         cb({ live: !!host });
+    });
+
+    // a viewer flags the current share (id + optional reason only, no video)
+    socket.on('report', (reason, cb) => {
+        if (!shareId) return;
+        const now = Date.now();
+        if (now - (socket.data.lastReport || 0) < 30000) { if (typeof cb === 'function') cb({ ok: true }); return; }
+        socket.data.lastReport = now;
+        addReport(shareId, reason, siteOf(socket));
+        if (typeof cb === 'function') cb({ ok: true });
     });
 
     // relay WebRTC signalling only between a share's host and its viewers

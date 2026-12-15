@@ -28,6 +28,12 @@ const App = Ractive.extend({
         else if (el.requestFullscreen) el.requestFullscreen();
         else { const v = document.querySelector('video'); if (v && v.webkitEnterFullscreen) v.webkitEnterFullscreen(); }
     },
+    report() {
+        const reason = prompt('Report this screen share to the site operator?\n\nAdd a short note (optional), then OK:');
+        if (reason === null) return; // cancelled
+        socket.emit('report', reason, () => {});
+        this.flash('Reported. Thank you.');
+    },
     unmute() {
         const v = document.querySelector('video');
         v.muted = false;
@@ -101,6 +107,7 @@ async function startSharing() {
 function registerHost() {
     if (!shareId) return;
     socket.emit('host', shareId, (res) => {
+        if (res.error === 'blocked') { stopSharing(); return ui.flash('This share has been stopped by the site operator.'); }
         if (res.error) return ui.flash('Share id clash, please restart sharing');
         res.viewers.forEach(connectViewer);
     });
