@@ -67,7 +67,8 @@ stats active-shares=2 active-viewers=3 total-shares=120 total-viewers=310 share-
 Video is peer-to-peer and the server never sees it, so moderation works from reports and metadata, not recordings.
 
 - **Report** — viewers get a Report button. It sends the share id and an optional note (no video, nothing about the stream) to the server, which logs `REPORT <id> live=.. site=.. reason=..` and keeps the most recent reports in memory. One report per viewer per 30 s.
-- **Takedown API** — enabled only when `SCREENSHARE_ADMIN_TOKEN` is set in `/etc/screenshare/env`. All calls need `Authorization: Bearer <token>`; served on `127.0.0.1:3300`, so reach it over an SSH tunnel.
+- **Admin panel** — an unlinked, `noindex` page at `/admin`. Set `SCREENSHARE_ADMIN_PASSWORD` in `/etc/screenshare/env` to enable it; log in with that password (a session cookie lasts 8 h) to see live shares, blocked ids and recent reports, and to stop/block a share from the browser — no SSH needed.
+- **Takedown API** — the same actions over HTTP, enabled when `SCREENSHARE_ADMIN_TOKEN` is set. Calls need `Authorization: Bearer <token>`; served on `127.0.0.1:3300`, so reach it over an SSH tunnel.
 
 ```sh
 TOKEN=...   # the value of SCREENSHARE_ADMIN_TOKEN

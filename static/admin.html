@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Moderation</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d12; --card:#151924; --line:#242a38; --txt:#eef0f6; --mut:#9099ad; --accent:#4f5bff; --err:#ef4a5a; --ok:#2fbf71; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; background:var(--bg); color:var(--txt); }
+  .wrap { max-width:1000px; margin:0 auto; padding:16px; }
+  h1 { font-size:18px; margin:0; letter-spacing:-.02em; }
+  h2 { font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:26px 0 10px; }
+  header.bar { display:flex; align-items:center; gap:12px; padding:14px 0; border-bottom:1px solid var(--line); }
+  header.bar .sp { flex:1; }
+  .btn { font:inherit; border:1px solid var(--line); background:#1d2330; color:var(--txt); padding:8px 14px; border-radius:9px; cursor:pointer; }
+  .btn:hover { filter:brightness(1.12); }
+  .btn-primary { background:var(--accent); border-color:transparent; color:#fff; }
+  .btn-danger { background:var(--err); border-color:transparent; color:#fff; }
+  .btn-sm { padding:5px 10px; font-size:13px; border-radius:7px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  /* login */
+  .login { max-width:340px; margin:14vh auto 0; text-align:center; }
+  .login .logo { width:44px; height:44px; border-radius:12px; background:linear-gradient(135deg,var(--accent),#8a63ff); display:grid; place-items:center; margin:0 auto 16px; }
+  .login input { width:100%; font:inherit; padding:12px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--txt); margin:10px 0; }
+  .login .btn { width:100%; }
+  .muted { color:var(--mut); }
+  .small { font-size:13px; }
+  .err { color:var(--err); min-height:20px; font-size:13px; margin-top:4px; }
+  /* tables */
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  table { width:100%; border-collapse:collapse; }
+  th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); font-weight:600; }
+  tr:last-child td { border-bottom:none; }
+  td.id { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; }
+  .tag.live { background:rgba(47,191,113,.16); color:#7ee6ab; }
+  .tag.off { background:rgba(144,153,173,.16); color:var(--mut); }
+  .empty { padding:18px 12px; color:var(--mut); }
+  .reason { white-space:pre-wrap; word-break:break-word; }
+  .row-actions { display:flex; gap:6px; justify-content:flex-end; }
+  .hide { display:none !important; }
+  .flash { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:#1d2330; border:1px solid var(--line); padding:10px 16px; border-radius:10px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .flash.show { opacity:1; }
+  @media (max-width:560px){ th.hide-sm, td.hide-sm { display:none; } }
+</style>
+</head>
+<body>
+<!-- Login -->
+<div id="login" class="login">
+  <div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+  <h1>Moderation</h1>
+  <p class="muted small">Enter the panel password.</p>
+  <form id="loginForm">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" autofocus>
+    <button class="btn btn-primary" type="submit">Sign in</button>
+    <div id="loginErr" class="err"></div>
+  </form>
+</div>
+
+<!-- Dashboard -->
+<div id="dash" class="wrap hide">
+  <header class="bar">
+    <h1>Moderation</h1>
+    <span class="muted small" id="updated"></span>
+    <span class="sp"></span>
+    <button class="btn btn-sm" id="refreshBtn">Refresh</button>
+    <button class="btn btn-sm" id="logoutBtn">Sign out</button>
+  </header>
+
+  <h2>Active shares (<span id="shareCount">0</span>)</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Share id</th><th>Source site</th><th>Viewers</th><th class="hide-sm">Live for</th><th></th></tr></thead>
+      <tbody id="shares"></tbody>
+    </table>
+    <div id="sharesEmpty" class="empty hide">No shares are live right now.</div>
+  </div>
+
+  <h2>Blocked ids (<span id="blockCount">0</span>)</h2>
+  <div class="card">
+    <table><tbody id="blocked"></tbody></table>
+    <div id="blockedEmpty" class="empty">Nothing is blocked.</div>
+  </div>
+
+  <h2>Recent reports (<span id="reportCount">0</span>)</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>When</th><th>Share id</th><th class="hide-sm">Site</th><th>Note</th><th></th></tr></thead>
+      <tbody id="reports"></tbody>
+    </table>
+    <div id="reportsEmpty" class="empty hide">No reports yet.</div>
+  </div>
+  <p class="muted small" style="margin:20px 0">Stopping a share tells its viewers it ended, disconnects the host, and (when blocked) stops the id being hosted again. Blocks clear if the server restarts. The video itself is never seen or stored by the server.</p>
+</div>
+
+<div id="flash" class="flash"></div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' })[c]; }); };
+  var timer = null;
+
+  function flash(msg) { var f = $('flash'); f.textContent = msg; f.classList.add('show'); setTimeout(function () { f.classList.remove('show'); }, 2000); }
+
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    opts.credentials = 'same-origin';
+    return fetch('/admin/' + path, opts).then(function (r) {
+      if (r.status === 401) { showLogin(); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; });
+    });
+  }
+
+  function dur(s) { s = s | 0; var h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0, x = s % 60; return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + x + 's'; }
+  function ago(iso) { var d = (Date.now() - new Date(iso).getTime()) / 1000 | 0; if (d < 60) return d + 's ago'; if (d < 3600) return (d / 60 | 0) + 'm ago'; if (d < 86400) return (d / 3600 | 0) + 'h ago'; return new Date(iso).toLocaleString(); }
+
+  function showLogin() { if (timer) { clearInterval(timer); timer = null; } $('dash').classList.add('hide'); $('login').classList.remove('hide'); setTimeout(function () { $('pw').focus(); }, 0); }
+  function showDash() { $('login').classList.add('hide'); $('dash').classList.remove('hide'); load(); if (!timer) timer = setInterval(load, 5000); }
+
+  function kill(id, block) {
+    var msg = block ? 'Stop AND block this share?\n\n' + id + '\n\nViewers see it end, the host is cut off, and the id can\'t be hosted again.'
+                    : 'Stop this share?\n\n' + id + '\n\n(The host could start it again with the same link.)';
+    if (!confirm(msg)) return;
+    api('kill', { method: 'POST', body: JSON.stringify({ id: id, block: block }) })
+      .then(function () { flash(block ? 'Stopped and blocked' : 'Stopped'); load(); })
+      .catch(function (e) { if (e.message !== 'unauthorized') flash('Failed: ' + e.message); });
+  }
+  function unblock(id) {
+    if (!confirm('Allow this id to be hosted again?\n\n' + id)) return;
+    api('unblock', { method: 'POST', body: JSON.stringify({ id: id }) })
+      .then(function () { flash('Unblocked'); load(); })
+      .catch(function (e) { if (e.message !== 'unauthorized') flash('Failed: ' + e.message); });
+  }
+  window._kill = kill; window._unblock = unblock;
+
+  function load() {
+    Promise.all([api('shares'), api('reports')]).then(function (res) {
+      var shares = res[0].shares || [], blocked = res[0].blocked || [], reports = (res[1].reports || []).slice().reverse();
+
+      $('shareCount').textContent = shares.length;
+      $('sharesEmpty').classList.toggle('hide', shares.length > 0);
+      $('shares').innerHTML = shares.map(function (s) {
+        return '<tr><td class="id">' + esc(s.id) + '</td><td>' + esc(s.site) + '</td>' +
+          '<td>' + s.viewers + ' <span class="tag ' + (s.hostOnline ? 'live' : 'off') + '">' + (s.hostOnline ? 'live' : 'host gone') + '</span></td>' +
+          '<td class="hide-sm">' + dur(s.liveSecs) + '</td>' +
+          '<td><div class="row-actions">' +
+          '<button class="btn btn-sm" onclick="_kill(\'' + esc(s.id) + '\',false)">Stop</button>' +
+          '<button class="btn btn-sm btn-danger" onclick="_kill(\'' + esc(s.id) + '\',true)">Stop &amp; block</button>' +
+          '</div></td></tr>';
+      }).join('');
+
+      $('blockCount').textContent = blocked.length;
+      $('blockedEmpty').classList.toggle('hide', blocked.length > 0);
+      $('blocked').innerHTML = blocked.map(function (id) {
+        return '<tr><td class="id">' + esc(id) + '</td><td><div class="row-actions"><button class="btn btn-sm" onclick="_unblock(\'' + esc(id) + '\')">Unblock</button></div></td></tr>';
+      }).join('');
+
+      $('reportCount').textContent = reports.length;
+      $('reportsEmpty').classList.toggle('hide', reports.length > 0);
+      var liveIds = {}; shares.forEach(function (s) { liveIds[s.id] = true; });
+      $('reports').innerHTML = reports.map(function (r) {
+        var canKill = liveIds[r.id];
+        return '<tr><td class="small muted">' + esc(ago(r.at)) + '</td><td class="id">' + esc(r.id) + '</td>' +
+          '<td class="hide-sm">' + esc(r.site) + '</td><td class="reason">' + (r.reason ? esc(r.reason) : '<span class="muted">—</span>') + '</td>' +
+          '<td><div class="row-actions">' + (canKill ? '<button class="btn btn-sm btn-danger" onclick="_kill(\'' + esc(r.id) + '\',true)">Stop &amp; block</button>' : '<span class="muted small">ended</span>') + '</div></td></tr>';
+      }).join('');
+
+      $('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
+    }).catch(function () { /* 401 already handled */ });
+  }
+
+  $('loginForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    $('loginErr').textContent = '';
+    api('login', { method: 'POST', body: JSON.stringify({ password: $('pw').value }) })
+      .then(function () { $('pw').value = ''; showDash(); })
+      .catch(function (err) { $('loginErr').textContent = err.message === 'unauthorized' ? 'Wrong password' : err.message; });
+  });
+  $('logoutBtn').addEventListener('click', function () { api('logout', { method: 'POST' }).finally(showLogin); });
+  $('refreshBtn').addEventListener('click', load);
+
+  // try an authed call; if a session cookie is still valid we skip the login screen
+  api('shares').then(showDash).catch(function () { showLogin(); });
+})();
+</script>
+</body>
+</html>

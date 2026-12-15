@@ -20,6 +20,10 @@ const turn = require('./turn');
 // in line with the site's promise that nothing is recorded). The operator reviews reports and,
 // with the admin token set, can kill an active share and block its id from being re-hosted.
 const ADMIN_TOKEN = process.env.SCREENSHARE_ADMIN_TOKEN || '';
+const ADMIN_PASSWORD = process.env.SCREENSHARE_ADMIN_PASSWORD || ''; // enables the browser panel at /admin
+const SESSION_MS = 8 * 60 * 60 * 1000;
+const sessions = new Map();           // session id -> expiry (ms)
+let loginFails = 0, loginWindow = 0;  // crude global brute-force throttle
 const blocked = new Set();            // share ids that may no longer be hosted
 const reports = [];                   // recent reports, newest last (in memory + journal)
 const MAX_REPORTS = 300;
@@ -46,13 +50,46 @@ function killShare(id, block) {
     return { ok: true, id, blocked: !!block, hostWasOnline: !!hostSockId };
 }
 
+function safeEq(a, b) {
+    const x = Buffer.from(String(a));
+    const y = Buffer.from(String(b));
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function parseCookies(req) {
+    const out = {};
+    (req.headers.cookie || '').split(';').forEach((p) => {
+        const i = p.indexOf('=');
+        if (i > 0) out[p.slice(0, i).trim()] = p.slice(i + 1).trim();
+    });
+    return out;
+}
+
+function newSession() {
+    const sid = crypto.randomBytes(18).toString('hex');
+    sessions.set(sid, Date.now() + SESSION_MS);
+    return sid;
+}
+
+function sessionValid(sid) {
+    const exp = sessions.get(sid);
+    if (!exp) return false;
+    if (Date.now() > exp) { sessions.delete(sid); return false; }
+    return true;
+}
+
+function loginThrottled() {
+    const now = Date.now();
+    if (now > loginWindow) { loginWindow = now + 5 * 60 * 1000; loginFails = 0; }
+    return loginFails >= 10;
+}
+
+// authorized by either the bearer token (curl/ssh) or a valid panel session cookie
 function adminOk(req) {
-    if (!ADMIN_TOKEN) return false;
     const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
-    if (!m) return false;
-    const a = Buffer.from(m[1]);
-    const b = Buffer.from(ADMIN_TOKEN);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (m && ADMIN_TOKEN && safeEq(m[1], ADMIN_TOKEN)) return true;
+    const sid = parseCookies(req).sid;
+    return !!sid && sessionValid(sid);
 }
 
 function readJson(req, cb) {
@@ -92,12 +129,35 @@ function handler(req, res) {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify(turn.status()));
     }
-    // moderation API — requires the admin bearer token (SCREENSHARE_ADMIN_TOKEN)
-    if (url.startsWith('/admin/')) {
-        const sendJson = (code, obj) => {
-            res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    // moderation panel + API
+    if (url === '/admin' || url.startsWith('/admin/')) {
+        const sendJson = (code, obj, headers) => {
+            res.writeHead(code, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, headers || {}));
             res.end(JSON.stringify(obj));
         };
+        // the panel page itself is served to everyone (it shows a login form); it is unlinked and noindex
+        if ((url === '/admin' || url === '/admin/') && (req.method === 'GET' || req.method === 'HEAD')) {
+            return fs.readFile(path.join(STATIC_DIR, 'admin.html'), (err, data) => {
+                if (err) { res.writeHead(500); return res.end('Error'); }
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+                res.end(req.method === 'HEAD' ? undefined : data);
+            });
+        }
+        if (url === '/admin/login' && req.method === 'POST') {
+            if (loginThrottled()) return sendJson(429, { error: 'Too many attempts, wait a few minutes' });
+            return readJson(req, (b) => {
+                if (!ADMIN_PASSWORD) return sendJson(503, { error: 'Panel not configured (set SCREENSHARE_ADMIN_PASSWORD)' });
+                if (!b || !safeEq(b.password || '', ADMIN_PASSWORD)) { loginFails++; return sendJson(401, { error: 'Wrong password' }); }
+                const sid = newSession();
+                sendJson(200, { ok: true }, { 'Set-Cookie': `sid=${sid}; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=${SESSION_MS / 1000}` });
+            });
+        }
+        if (url === '/admin/logout' && req.method === 'POST') {
+            const sid = parseCookies(req).sid;
+            if (sid) sessions.delete(sid);
+            return sendJson(200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Secure; SameSite=Strict; Path=/admin; Max-Age=0' });
+        }
+        // everything below changes or reveals state and needs auth
         if (!adminOk(req)) return sendJson(401, { error: 'unauthorized' });
         if (url === '/admin/shares' && req.method === 'GET') return sendJson(200, { shares: activeShares(), blocked: Array.from(blocked) });
         if (url === '/admin/reports' && req.method === 'GET') return sendJson(200, { reports });
