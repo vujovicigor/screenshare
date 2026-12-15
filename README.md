@@ -49,6 +49,17 @@ sudo cp screen.js turn.js /opt/screenshare/ && sudo cp static/index.html /opt/sc
 sudo systemctl restart screenshare
 ```
 
+## Session logs
+
+`journalctl -u screenshare` gets one line per share and per viewer (no IP addresses):
+
+```
+share-end <id> dur=1234s reason=stopped|host-gone|server-stop viewers=3 peak=2 reconnects=0
+viewer-left <id> stayed=600s live-at-join=yes live-now=yes
+```
+
+`reason=host-gone` means the host's connection dropped and didn't come back within 2 minutes (the grace period isn't counted in `dur`). `server-stop` is logged for shares still running when the service stops.
+
 ## TURN and the usage guard
 
 Without TURN, viewers behind strict NATs or firewalls (some mobile networks, offices) can't connect. The server can hand out [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/) credentials via `/ice`.

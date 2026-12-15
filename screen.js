@@ -59,6 +59,42 @@ const hosts = new Map(); // shareId -> host socket id
 const validId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{6,40}$/.test(id);
 const viewerRoom = (id) => 'v:' + id;
 
+// Session stats, logged to the journal (no IPs): one `share-end` line per share and one `viewer-left`
+// line per viewer. A host that drops its connection gets RECONNECT_GRACE_MS to come back
+// with the same share id before the share counts as ended.
+const RECONNECT_GRACE_MS = 2 * 60 * 1000;
+const shares = new Map(); // shareId -> { start, viewers: Set, peak, reconnects, timer }
+const secs = (ms) => Math.round(ms / 1000);
+const viewerCount = (id) => (io.sockets.adapter.rooms.get(viewerRoom(id)) || new Set()).size;
+
+function shareStarted(id) {
+    const s = shares.get(id);
+    if (s) {
+        clearTimeout(s.timer);
+        s.timer = null;
+        s.reconnects++;
+        return;
+    }
+    shares.set(id, { start: Date.now(), viewers: new Set(), peak: 0, reconnects: 0, timer: null });
+}
+
+function shareEnded(id, reason) {
+    const s = shares.get(id);
+    if (!s) return;
+    clearTimeout(s.timer);
+    shares.delete(id);
+    // the grace period is not part of the share
+    const end = reason === 'host-gone' ? Date.now() - RECONNECT_GRACE_MS : Date.now();
+    console.log(`share-end ${id} dur=${secs(end - s.start)}s reason=${reason} viewers=${s.viewers.size} peak=${s.peak} reconnects=${s.reconnects}`);
+}
+
+function viewerJoined(id, viewerId) {
+    const s = shares.get(id);
+    if (!s) return;
+    s.viewers.add(viewerId);
+    s.peak = Math.max(s.peak, viewerCount(id));
+}
+
 io.on('connection', (socket) => {
     let role = null;
     let shareId = null;
@@ -71,6 +107,8 @@ io.on('connection', (socket) => {
         role = 'host';
         shareId = id;
         hosts.set(id, socket.id);
+        shareStarted(id);
+        for (const v of io.sockets.adapter.rooms.get(viewerRoom(id)) || []) viewerJoined(id, v);
         const viewers = Array.from(io.sockets.adapter.rooms.get(viewerRoom(id)) || []);
         console.log('host', id, socket.id, 'viewers waiting:', viewers.length);
         cb({ ok: true, viewers });
@@ -80,6 +118,7 @@ io.on('connection', (socket) => {
         if (role !== 'host' || hosts.get(shareId) !== socket.id) return;
         hosts.delete(shareId);
         io.to(viewerRoom(shareId)).emit('ended');
+        shareEnded(shareId, 'stopped');
         role = shareId = null;
     });
 
@@ -88,8 +127,13 @@ io.on('connection', (socket) => {
         role = 'viewer';
         shareId = id;
         socket.join(viewerRoom(id));
+        socket.data.watchStart = Date.now();
+        socket.data.wasLive = hosts.has(id);
         const host = hosts.get(id);
-        if (host) io.to(host).emit('viewer', socket.id);
+        if (host) {
+            io.to(host).emit('viewer', socket.id);
+            viewerJoined(id, socket.id);
+        }
         cb({ live: !!host });
     });
 
@@ -110,12 +154,26 @@ io.on('connection', (socket) => {
         if (role === 'host' && hosts.get(shareId) === socket.id) {
             hosts.delete(shareId);
             io.to(viewerRoom(shareId)).emit('host-offline');
+            const s = shares.get(shareId);
+            if (s) {
+                const id = shareId;
+                s.timer = setTimeout(() => shareEnded(id, 'host-gone'), RECONNECT_GRACE_MS);
+            }
         } else if (role === 'viewer') {
             const host = hosts.get(shareId);
             if (host) io.to(host).emit('viewer-left', socket.id);
+            console.log(`viewer-left ${shareId} stayed=${secs(Date.now() - socket.data.watchStart)}s live-at-join=${socket.data.wasLive ? 'yes' : 'no'} live-now=${host ? 'yes' : 'no'}`);
         }
     });
 });
+
+// log the shares that are still running when the service stops (deploys, reboots)
+function shutdown() {
+    for (const id of Array.from(shares.keys())) shareEnded(id, 'server-stop');
+    process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
 turn.start();
 server.listen(PORT, HOST, () => console.log(`screenshare listening on ${HOST}:${PORT}`));
