@@ -63,11 +63,23 @@ const viewerRoom = (id) => 'v:' + id;
 // line per viewer. A host that drops its connection gets RECONNECT_GRACE_MS to come back
 // with the same share id before the share counts as ended.
 const RECONNECT_GRACE_MS = 2 * 60 * 1000;
-const shares = new Map(); // shareId -> { start, viewers: Set, peak, reconnects, timer }
+const STATS_EVERY_MS = 60 * 60 * 1000; // hourly rollup of what's active + totals
+const shares = new Map(); // shareId -> { start, viewers: Set, peak, reconnects, timer, site }
 const secs = (ms) => Math.round(ms / 1000);
 const viewerCount = (id) => (io.sockets.adapter.rooms.get(viewerRoom(id)) || new Set()).size;
 
-function shareStarted(id) {
+// the site a socket connected from: the host of its Origin (or Referer) header, nothing else.
+// No IP, no path, no query. '-' when the browser sent neither.
+function siteOf(socket) {
+    const h = socket.handshake.headers || {};
+    const raw = h.origin || h.referer || '';
+    try { return new URL(raw).host || '-'; } catch (e) { return '-'; }
+}
+
+// totals since the process started, for the hourly summary
+const totals = { shares: 0, viewers: 0, shareSecs: 0, viewerSecs: 0 };
+
+function shareStarted(id, site) {
     const s = shares.get(id);
     if (s) {
         clearTimeout(s.timer);
@@ -75,7 +87,8 @@ function shareStarted(id) {
         s.reconnects++;
         return;
     }
-    shares.set(id, { start: Date.now(), viewers: new Set(), peak: 0, reconnects: 0, timer: null });
+    shares.set(id, { start: Date.now(), viewers: new Set(), peak: 0, reconnects: 0, timer: null, site });
+    totals.shares++;
 }
 
 function shareEnded(id, reason) {
@@ -85,7 +98,9 @@ function shareEnded(id, reason) {
     shares.delete(id);
     // the grace period is not part of the share
     const end = reason === 'host-gone' ? Date.now() - RECONNECT_GRACE_MS : Date.now();
-    console.log(`share-end ${id} dur=${secs(end - s.start)}s reason=${reason} viewers=${s.viewers.size} peak=${s.peak} reconnects=${s.reconnects}`);
+    const dur = secs(end - s.start);
+    totals.shareSecs += dur;
+    console.log(`share-end ${id} dur=${dur}s reason=${reason} viewers=${s.viewers.size} peak=${s.peak} reconnects=${s.reconnects} site=${s.site}`);
 }
 
 function viewerJoined(id, viewerId) {
@@ -93,6 +108,12 @@ function viewerJoined(id, viewerId) {
     if (!s) return;
     s.viewers.add(viewerId);
     s.peak = Math.max(s.peak, viewerCount(id));
+}
+
+function logStats() {
+    let activeViewers = 0;
+    for (const s of shares.values()) activeViewers += s.viewers.size;
+    console.log(`stats active-shares=${shares.size} active-viewers=${activeViewers} total-shares=${totals.shares} total-viewers=${totals.viewers} share-min=${Math.round(totals.shareSecs / 60)} view-min=${Math.round(totals.viewerSecs / 60)}`);
 }
 
 io.on('connection', (socket) => {
@@ -107,7 +128,7 @@ io.on('connection', (socket) => {
         role = 'host';
         shareId = id;
         hosts.set(id, socket.id);
-        shareStarted(id);
+        shareStarted(id, siteOf(socket));
         for (const v of io.sockets.adapter.rooms.get(viewerRoom(id)) || []) viewerJoined(id, v);
         const viewers = Array.from(io.sockets.adapter.rooms.get(viewerRoom(id)) || []);
         console.log('host', id, socket.id, 'viewers waiting:', viewers.length);
@@ -129,6 +150,8 @@ io.on('connection', (socket) => {
         socket.join(viewerRoom(id));
         socket.data.watchStart = Date.now();
         socket.data.wasLive = hosts.has(id);
+        socket.data.site = siteOf(socket);
+        totals.viewers++;
         const host = hosts.get(id);
         if (host) {
             io.to(host).emit('viewer', socket.id);
@@ -162,14 +185,21 @@ io.on('connection', (socket) => {
         } else if (role === 'viewer') {
             const host = hosts.get(shareId);
             if (host) io.to(host).emit('viewer-left', socket.id);
-            console.log(`viewer-left ${shareId} stayed=${secs(Date.now() - socket.data.watchStart)}s live-at-join=${socket.data.wasLive ? 'yes' : 'no'} live-now=${host ? 'yes' : 'no'}`);
+            const stayed = secs(Date.now() - socket.data.watchStart);
+            totals.viewerSecs += stayed;
+            console.log(`viewer-left ${shareId} stayed=${stayed}s live-at-join=${socket.data.wasLive ? 'yes' : 'no'} live-now=${host ? 'yes' : 'no'} site=${socket.data.site}`);
         }
     });
 });
 
+const statsTimer = setInterval(logStats, STATS_EVERY_MS);
+statsTimer.unref();
+
 // log the shares that are still running when the service stops (deploys, reboots)
 function shutdown() {
+    clearInterval(statsTimer);
     for (const id of Array.from(shares.keys())) shareEnded(id, 'server-stop');
+    logStats();
     process.exit(0);
 }
 process.on('SIGTERM', shutdown);

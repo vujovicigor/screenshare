@@ -54,11 +54,12 @@ sudo systemctl restart screenshare
 `journalctl -u screenshare` gets one line per share and per viewer (no IP addresses):
 
 ```
-share-end <id> dur=1234s reason=stopped|host-gone|server-stop viewers=3 peak=2 reconnects=0
-viewer-left <id> stayed=600s live-at-join=yes live-now=yes
+share-end <id> dur=1234s reason=stopped|host-gone|server-stop viewers=3 peak=2 reconnects=0 site=example.com
+viewer-left <id> stayed=600s live-at-join=yes live-now=yes site=example.com
+stats active-shares=2 active-viewers=3 total-shares=120 total-viewers=310 share-min=900 view-min=1800
 ```
 
-`reason=host-gone` means the host's connection dropped and didn't come back within 2 minutes (the grace period isn't counted in `dur`). `server-stop` is logged for shares still running when the service stops.
+`reason=host-gone` means the host's connection dropped and didn't come back within 2 minutes (the grace period isn't counted in `dur`). `server-stop` is logged for shares still running when the service stops. `site` is the host of the page's `Origin`/`Referer` header (no IP, no path, `-` when the browser sent neither). A `stats` summary (active sessions plus totals since the process started) is logged hourly and at shutdown.
 
 ## TURN and the usage guard
 
