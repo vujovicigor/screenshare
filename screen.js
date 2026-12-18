@@ -309,6 +309,15 @@ io.on('connection', (socket) => {
         if (typeof cb === 'function') cb({ ok: true });
     });
 
+    // a connected peer reports whether its media path is direct or via the TURN relay (no addresses)
+    socket.on('conntype', (m) => {
+        if (!m || !shareId) return;
+        const path = m.path === 'relay' ? 'relay' : 'direct';
+        const roleTag = m.role === 'host' ? 'host' : 'viewer';
+        const detail = typeof m.detail === 'string' ? m.detail.slice(0, 24) : '';
+        console.log(`conntype ${shareId} path=${path} role=${roleTag} pair=${detail}`);
+    });
+
     // relay WebRTC signalling only between a share's host and its viewers
     socket.on('signal', (msg) => {
         if (!msg || typeof msg.to !== 'string' || !shareId) return;

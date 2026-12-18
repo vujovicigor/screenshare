@@ -118,7 +118,7 @@ function connectViewer(viewerId) {
     const p = new Peer({ initiator: true, trickle: true, stream, config: { iceServers } });
     peers[viewerId] = p;
     p.on('signal', (data) => socket.emit('signal', { to: viewerId, data }));
-    p.on('connect', countViewers);
+    p.on('connect', () => { countViewers(); reportConnType(p, 'host'); });
     p.on('close', () => dropPeer(viewerId));
     p.on('error', (e) => { console.warn('peer', viewerId, e.code || e.message); dropPeer(viewerId); });
 }
@@ -148,6 +148,29 @@ function stopSharing() {
 socket.on('viewer', connectViewer);
 socket.on('viewer-left', dropPeer);
 
+// After a peer connects, read which ICE candidate pair actually carried the media and tell the
+// server whether it went direct or through the TURN relay. No addresses are sent, only the type.
+async function reportConnType(peer, role) {
+    try {
+        const pc = peer && peer._pc;
+        if (!pc || !pc.getStats) return;
+        const stats = await pc.getStats();
+        let pair = null;
+        stats.forEach((r) => { if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r; });
+        if (!pair) {
+            let sel = null;
+            stats.forEach((r) => { if (r.type === 'transport' && r.selectedCandidatePairId) sel = r.selectedCandidatePairId; });
+            if (sel) pair = stats.get(sel);
+        }
+        if (!pair) return;
+        const lc = stats.get(pair.localCandidateId);
+        const rc = stats.get(pair.remoteCandidateId);
+        const lt = lc && lc.candidateType, rt = rc && rc.candidateType;
+        const relay = lt === 'relay' || rt === 'relay';
+        socket.emit('conntype', { role, path: relay ? 'relay' : 'direct', detail: (lt || '?') + '/' + (rt || '?') });
+    } catch (e) { /* stats unsupported — skip */ }
+}
+
 // ---------------------------------------------------------------- viewer
 let hostPeer = null;
 let hostPeerFrom = null;
@@ -168,6 +191,7 @@ function onViewerSignal(msg) {
         hostPeer = p;
         ui.set('viewState', 'connecting');
         p.on('signal', (data) => socket.emit('signal', { to: msg.from, data }));
+        p.on('connect', () => reportConnType(p, 'viewer'));
         p.on('stream', (remote) => {
             const v = document.querySelector('video.remote');
             v.srcObject = remote;

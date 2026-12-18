@@ -57,10 +57,17 @@ sudo systemctl restart screenshare
 ```
 share-end <id> dur=1234s reason=stopped|host-gone|server-stop viewers=3 peak=2 reconnects=0 site=example.com
 viewer-left <id> stayed=600s live-at-join=yes live-now=yes site=example.com
+conntype <id> path=direct|relay role=host|viewer pair=srflx/srflx
 stats active-shares=2 active-viewers=3 total-shares=120 total-viewers=310 share-min=900 view-min=1800
 ```
 
 `reason=host-gone` means the host's connection dropped and didn't come back within 2 minutes (the grace period isn't counted in `dur`). `server-stop` is logged for shares still running when the service stops. `site` is the host of the page's `Origin`/`Referer` header (no IP, no path, `-` when the browser sent neither). A `stats` summary (active sessions plus totals since the process started) is logged hourly and at shutdown.
+
+`conntype` is logged once per peer when it connects: whether the media went **direct** or through the **TURN relay**, which side reported it, and the ICE candidate types (`host`/`srflx`/`relay`, no addresses). Both ends report, so count `role=viewer` for a per-viewer direct-vs-relay ratio, e.g.:
+
+```sh
+journalctl -u screenshare | grep '^conntype' | grep 'role=viewer' | grep -o 'path=[a-z]*' | sort | uniq -c
+```
 
 ## Moderation
 
